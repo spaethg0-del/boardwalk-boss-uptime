@@ -1,0 +1,58 @@
+# Boardwalk Boss uptime check. For its own public repository. Keep secrets and addresses out of the files and logs.
+# Reads two public pages. No sign-in, no gameplay, no writes to the game.
+name: Uptime check
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check only. Sends no email and changes no saved state.
+        type: boolean
+        default: true
+  schedule:
+    # Hourly, away from the top of the hour, when GitHub is busiest and delays jobs most.
+    - cron: '17 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      EXPECTED_VERSION: ${{ vars.EXPECTED_VERSION }}
+      UPTIME_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the last result
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state.json
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: uptime-state-
+      - name: Check the site
+        run: node check.mjs --check
+      # Only this step gets the secrets. It sends nothing unless the check asked for an email.
+      - name: Email if needed
+        env:
+          RESEND_KEY: ${{ secrets.RESEND_KEY }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: node check.mjs --notify
+      - name: Save the result
+        if: always() && env.UPTIME_DRY_RUN == '' && hashFiles('state.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state.json
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
+      # Saving only warns when it fails. This makes the job fail instead, so a lost result is noticed.
+      - name: Confirm it was saved
+        if: always() && env.UPTIME_DRY_RUN == '' && hashFiles('state.json') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state.json
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
